@@ -1,15 +1,8 @@
 [build]
-# Use the Dockerfile at the project root
 builder = "DOCKERFILE"
 dockerfilePath = "Dockerfile"
 
 [deploy]
-# Start the bot directly — no click, no menu, no watchdog needed.
-# Railway restarts the container automatically if it crashes.
 startCommand = "python src/bot.py"
 restartPolicyType = "ON_FAILURE"
 restartPolicyMaxRetries = 10
-
-# Give the bot up to 120s to acquire the Discord connection on startup
-# before Railway considers it unhealthy.
-healthcheckPath = "/"

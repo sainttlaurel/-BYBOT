@@ -34,11 +34,6 @@ COPY . .
 # On Railway these are ephemeral; on Docker Compose they can be mounted.
 RUN mkdir -p logs data cookies
 
-# ── Health check ─────────────────────────────────────────────────────────────
-# Railway uses the lock file the bot writes to confirm it is running.
-HEALTHCHECK --interval=60s --timeout=10s --start-period=30s --retries=3 \
-    CMD python -c "import os, sys; sys.exit(0 if os.path.exists('/app/.bybots.lock') else 1)"
-
 # ── Start ─────────────────────────────────────────────────────────────────────
 # Run bot.py directly — Railway restarts the container automatically on crash,
 # so a separate watchdog process is not needed.
