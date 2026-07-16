@@ -30,11 +30,19 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, List, Any, Tuple
 
 from flask import Flask, render_template, request, jsonify, redirect, url_for, flash
+import sys
+from pathlib import Path
+
+# Add project root to Python path
+project_root = Path(__file__).parent.parent
+sys.path.insert(0, str(project_root))
+sys.path.insert(0, str(project_root / "src"))
+
 from dotenv import load_dotenv, set_key, find_dotenv
 
-# ── Paths ─────────────────────────────────────────────────────────────────────
-BASE_DIR = Path(__file__).parent
-ENV_FILE = BASE_DIR / ".env"
+# Configuration
+BASE_DIR = Path(__file__).parent.parent
+ENV_FILE = BASE_DIR / "config" / ".env"
 LOG_FILE = BASE_DIR / "logs" / "bybots.log"
 WATCHDOG_LOG_FILE = BASE_DIR / "logs" / "watchdog.log"
 PID_FILE = BASE_DIR / ".bybots.service.pid"
@@ -151,7 +159,7 @@ class _WatchdogThread(threading.Thread):
         }
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
-        return subprocess.Popen([sys.executable, str(BASE_DIR / "bot.py")], **kwargs)
+        return subprocess.Popen([sys.executable, str(BASE_DIR / "src" / "bot.py")], **kwargs)
 
     def run(self):
         while not self._stop_event.is_set():
@@ -469,7 +477,7 @@ def start_bot() -> Tuple[bool, str]:
         else:
             kwargs["stdout"] = subprocess.DEVNULL
             kwargs["stderr"] = subprocess.DEVNULL
-        subprocess.Popen([sys.executable, str(BASE_DIR / "bot.py")], **kwargs)
+        subprocess.Popen([sys.executable, str(BASE_DIR / "src" / "bot.py")], **kwargs)
         time.sleep(2)
         if is_bot_running():
             return True, "Bot started successfully"

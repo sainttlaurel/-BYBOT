@@ -25,6 +25,7 @@ import json
 import logging
 import random
 import re
+import sys
 from pathlib import Path
 from typing import Optional
 from dataclasses import dataclass, field
@@ -543,16 +544,46 @@ async def _ensure_page() -> Page:
     """
     global _playwright, _browser, _context, _page
 
+    # Check if browser is still connected
     if _browser is not None and not _browser.is_connected():
         logger.warning("Playwright browser disconnected; restarting session.")
         await _reset_browser()
+
+    # Check if context is still valid
+    if _context is not None and _browser is not None:
+        try:
+            # Try to access context to see if it's still valid
+            await _context.cookies()
+        except Exception:
+            logger.warning("Browser context invalid; resetting browser session.")
+            await _reset_browser()
 
     if _page is not None:
         if _page.is_closed():
             logger.warning("Playwright page was closed; recreating.")
             _page = None
         else:
+            # Double-check page is still usable
+            try:
+                await _page.evaluate("() => document.readyState")
+                return _page
+            except Exception:
+                logger.warning("Page evaluation failed; recreating page.")
+                _page = None
+
+    # If we need a new page but have a valid context, just create a new page
+    if _context is not None and _browser is not None and _browser.is_connected():
+        try:
+            _page = await _context.new_page()
+            await _page.route(
+                "**/*.{mp4,webm,ogg,mp3,wav,flac,aac,woff,woff2,ttf,otf}",
+                lambda route: route.abort(),
+            )
+            logger.info("Created new page in existing browser session.")
             return _page
+        except Exception as exc:
+            logger.warning("Failed to create new page in existing session: %s", exc)
+            await _reset_browser()
 
     try:
         user_agent = _pick_user_agent()
@@ -567,7 +598,7 @@ async def _ensure_page() -> Page:
             logger.info("Using proxy: %s", config.SCRAPER_PROXY)
 
         _playwright = await async_playwright().start()
-        # Safer Chromium launch args for constrained environments (e.g., Railway)
+        # Enhanced stealth configuration for Facebook
         launch_kwargs: dict = {
             "headless": True,
             "args": [
@@ -581,20 +612,66 @@ async def _ensure_page() -> Page:
                 "--disable-software-rasterizer",
                 "--disable-extensions",
                 "--disable-background-networking",
+                "--disable-background-timer-throttling",
+                "--disable-backgrounding-occluded-windows",
+                "--disable-renderer-backgrounding",
+                "--disable-features=TranslateUI",
+                "--disable-web-security",
+                "--disable-ipc-flooding-protection",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-sync",
+                "--disable-plugins-discovery",
+                "--disable-preconnect",
+                "--window-size=1920,1080",
             ],
         }
         if proxy_config:
             launch_kwargs["proxy"] = proxy_config
 
+        # Remove Linux-only flags that crash the renderer process on Windows.
+        if sys.platform == "win32":
+            linux_only = {"--single-process", "--no-zygote"}
+            launch_kwargs["args"] = [
+                a for a in launch_kwargs.get("args", []) if a not in linux_only
+            ]
+
         _browser = await _playwright.chromium.launch(**launch_kwargs)
 
         context_kwargs: dict = {
             "user_agent": user_agent,
-            "viewport": {"width": 1280, "height": 900},
+            "viewport": {"width": 1920, "height": 1080},
             "locale": "en-US",
+            "timezone_id": "America/New_York",
             "java_script_enabled": True,
+            "bypass_csp": True,
+            "ignore_https_errors": True,
         }
         _context = await _browser.new_context(**context_kwargs)
+
+        # Add stealth scripts to avoid detection
+        await _context.add_init_script("""
+            // Remove webdriver property safely
+            try {
+                delete navigator.__proto__.webdriver;
+            } catch(e) {}
+            
+            // Mock languages and plugins
+            Object.defineProperty(navigator, 'languages', {
+                get: () => ['en-US', 'en'],
+                configurable: true
+            });
+            
+            // Mock screen resolution
+            Object.defineProperty(screen, 'availHeight', {
+                get: () => 1040,
+                configurable: true
+            });
+            Object.defineProperty(screen, 'availWidth', {
+                get: () => 1920,
+                configurable: true
+            });
+        """)
 
         # Inject persisted cookies so Facebook doesn't show a login wall
         saved_cookies = _load_cookies()
@@ -606,11 +683,38 @@ async def _ensure_page() -> Page:
                 logger.warning("Failed to inject cookies (they may be stale): %s", exc)
 
         _page = await _context.new_page()
+        
+        # Block unnecessary resources to improve performance and stealth
         await _page.route(
-            "**/*.{mp4,webm,ogg,mp3,wav,flac,aac,woff,woff2,ttf,otf}",
+            "**/*.{mp4,webm,ogg,mp3,wav,flac,aac,woff,woff2,ttf,otf,png,jpg,jpeg,gif,svg,ico}",
             lambda route: route.abort(),
         )
-        logger.info("Playwright browser session started (reused across scans).")
+        
+        # Add additional stealth measures
+        await _page.evaluate("""
+            // Override properties more safely
+            try {
+                if (!navigator.hasOwnProperty('webdriver')) {
+                    Object.defineProperty(navigator, 'webdriver', { get: () => false });
+                }
+            } catch(e) {}
+            
+            // Mock notification permission
+            try {
+                if (window.Notification && !Notification.hasOwnProperty('permission')) {
+                    Object.defineProperty(Notification, 'permission', {
+                        get: () => 'default',
+                    });
+                }
+            } catch(e) {}
+            
+            // Add chrome property if not exists
+            if (!window.chrome) {
+                window.chrome = { runtime: {} };
+            }
+        """)
+        
+        logger.info("Playwright browser session started with stealth mode (reused across scans).")
         return _page
     except Exception:
         await _reset_browser()
@@ -634,16 +738,18 @@ async def fetch_group_posts(
                 logger.warning(
                     "Playwright timeout on attempt %d/%d: %s", attempt, MAX_RETRIES, exc
                 )
+                # Reset browser on timeout
+                await _reset_browser()
             except Exception as exc:
                 logger.error(
                     "Unexpected error on attempt %d/%d: %s",
                     attempt, MAX_RETRIES, exc,
                     exc_info=True,
                 )
-                # Reset browser if we see a crash-like message
-                msg = str(exc)
-                if "Page crashed" in msg or "Target crashed" in msg:
-                    logger.warning("Detected page crash; resetting browser session.")
+                # Reset browser on any error to ensure clean state for next attempt
+                msg = str(exc).lower()
+                if any(keyword in msg for keyword in ["crashed", "closed", "disconnected", "target"]):
+                    logger.warning("Detected browser session issue; resetting browser session.")
                     await _reset_browser()
 
             # Exponential backoff between retries
@@ -661,7 +767,29 @@ async def _scrape_with_browser(source_url: str) -> list[FacebookPost]:
     page = await _ensure_page()
 
     logger.info("Navigating to Facebook source: %s", source_url)
-    await page.goto(source_url, wait_until="domcontentloaded", timeout=60_000)
+    
+    # Add additional checks before navigation
+    try:
+        if page.is_closed():
+            logger.warning("Page was closed before navigation; recreating...")
+            await _reset_browser()
+            page = await _ensure_page()
+        
+        # Add random delay to simulate human behavior
+        import random
+        delay = random.uniform(2, 5)
+        await asyncio.sleep(delay)
+        
+        await page.goto(source_url, wait_until="domcontentloaded", timeout=90_000)
+        
+        # Add another small random delay after navigation
+        await asyncio.sleep(random.uniform(1, 3))
+        
+    except Exception as exc:
+        # If navigation fails, reset browser and re-raise
+        logger.warning("Navigation failed, resetting browser: %s", exc)
+        await _reset_browser()
+        raise
 
     await _dismiss_login_popup(page)
     await _scroll_page(page)

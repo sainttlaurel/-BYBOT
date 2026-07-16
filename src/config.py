@@ -9,13 +9,25 @@ import os
 import logging
 from urllib.parse import urlparse
 
+import sys
+from pathlib import Path
+
+# Add project root to Python path
+project_root = Path(__file__).parent.parent
+sys.path.insert(0, str(project_root))
+sys.path.insert(0, str(project_root / "src"))
+
 from dotenv import load_dotenv
 
-# Project root (directory containing this file)
-BASE_DIR: str = os.path.dirname(os.path.abspath(__file__))
+# Load .env from config folder when running locally.
+# On Railway / Docker the environment variables are injected directly,
+# so the file may not exist — that is fine, load_dotenv is a no-op then.
+_env_file = project_root / "config" / ".env"
+if _env_file.exists():
+    load_dotenv(_env_file, override=True)
 
-# Load .env file into the environment before anything else reads it
-load_dotenv(os.path.join(BASE_DIR, ".env"), override=True)
+# Project root (directory containing the project, not src)
+BASE_DIR: str = str(project_root)
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +156,8 @@ else:
     if _legacy_url:
         FACEBOOK_SOURCES = [_legacy_url]
     else:
-        _require("FACEBOOK_GROUP_URL")
+        # Allow empty Facebook sources for security-reminder-only mode
+        logger.warning("No Facebook sources configured - Facebook monitoring will be disabled")
         FACEBOOK_SOURCES = []
 
 # Keep FACEBOOK_GROUP_URL pointing to the first source for backward compatibility

@@ -22,6 +22,14 @@ import discord
 from discord.ext import commands
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
+import sys
+from pathlib import Path
+
+# Add project root to Python path
+project_root = Path(__file__).parent.parent
+sys.path.insert(0, str(project_root))
+sys.path.insert(0, str(project_root / "src"))
+
 import config
 from modules.database import (
     init_db,
@@ -200,6 +208,76 @@ class ByBotsBot(commands.Bot):
         self._scan_lock = asyncio.Lock()
         self.webhook_sender: WebhookSender | None = None
 
+    async def setup_hook(self) -> None:
+        """Called once before the client logs in. Used for all async initialization."""
+        logger.info("Starting bot setup hook...")
+
+        try:
+            await init_db()
+        except Exception as e:
+            logger.error("Failed to initialise database: %s", e, exc_info=True)
+            raise
+
+        # Sync slash commands
+        try:
+            if config.DISCORD_GUILD_ID:
+                guild = discord.Object(id=config.DISCORD_GUILD_ID)
+                self.tree.copy_global_to(guild=guild)
+                await self.tree.sync(guild=guild)
+                logger.info("Application commands synced to guild %s.", config.DISCORD_GUILD_ID)
+            else:
+                await self.tree.sync()
+                logger.info("Application commands synced globally.")
+        except Exception as e:
+            logger.error("Failed to sync application commands (non-fatal): %s", e, exc_info=True)
+
+        # Setup webhook sender
+        if config.WEBHOOK_ENABLED and config.WEBHOOK_URLS:
+            self.webhook_sender = WebhookSender(
+                config.WEBHOOK_URLS,
+                timeout=config.WEBHOOK_TIMEOUT,
+            )
+            logger.info("Webhook delivery enabled for %d endpoint(s).", len(config.WEBHOOK_URLS))
+            if config.WEBHOOK_ONLY:
+                logger.info("WEBHOOK_ONLY mode active — Discord channel posting is disabled.")
+
+        try:
+            # Start Facebook monitoring scheduler
+            self.scheduler.add_job(
+                self.check_facebook_group,
+                "interval",
+                seconds=config.CHECK_INTERVAL,
+                next_run_time=datetime.now(timezone.utc),
+                id="facebook_check",
+                replace_existing=True,
+                max_instances=1,
+                coalesce=True,
+            )
+            
+            # Add security reminder scheduler if enabled
+            if config.SECURITY_REMINDER_ENABLED and config.DISCORD_SECURITY_CHANNEL_ID:
+                self.scheduler.add_job(
+                    self.send_security_reminder,
+                    "interval",
+                    seconds=config.SECURITY_REMINDER_INTERVAL,
+                    next_run_time=datetime.now(timezone.utc),
+                    id="security_reminder",
+                    replace_existing=True,
+                    max_instances=1,
+                    coalesce=True,
+                )
+                logger.info(
+                    "Security reminder scheduler started with interval of %s seconds to channel %s.",
+                    config.SECURITY_REMINDER_INTERVAL,
+                    config.DISCORD_SECURITY_CHANNEL_ID,
+                )
+            
+            self.scheduler.start()
+            logger.info("Facebook monitoring scheduler started with check interval of %s seconds.", config.CHECK_INTERVAL)
+        except Exception as e:
+            logger.error("Failed to start scheduler: %s", e, exc_info=True)
+            raise
+
     async def on_ready(self) -> None:
         logger.info("Logged in as %s (ID: %s)", self.user, self.user.id)
         logger.info("BY BOTS is online and monitoring Facebook")
@@ -292,36 +370,92 @@ class ByBotsBot(commands.Bot):
         return await self._resolve_channel(config.DISCORD_CHANNEL_ID)
 
     async def send_security_reminder(self) -> None:
-        """Send the configured security reminder message to the dedicated channel."""
+        """Send security reminder message to configured channel."""
         if not config.DISCORD_SECURITY_CHANNEL_ID:
-            logger.warning(
-                "Security reminder not sent because DISCORD_SECURITY_CHANNEL_ID is not configured."
-            )
+            logger.warning("Security reminder enabled but no channel configured")
             return
 
-        channel = await self._resolve_channel(config.DISCORD_SECURITY_CHANNEL_ID)
-        if channel is None:
-            logger.warning(
-                "Security reminder channel %s could not be resolved.",
-                config.DISCORD_SECURITY_CHANNEL_ID,
-            )
-            return
-
-        prefix = "@everyone\n\n" if config.SECURITY_REMINDER_PING_EVERYONE else ""
         try:
-            await channel.send(content=prefix + SECURITY_REMINDER_MESSAGE)
-            logger.info(
-                "Security reminder sent to channel %s.",
-                config.DISCORD_SECURITY_CHANNEL_ID,
+            channel = await self._resolve_channel(config.DISCORD_SECURITY_CHANNEL_ID)
+            if not channel:
+                logger.error("Could not resolve security reminder channel %s", config.DISCORD_SECURITY_CHANNEL_ID)
+                return
+
+            # Create security reminder embed
+            embed = discord.Embed(
+                title="⚠️ SECURITY REMINDER & ANTI-CHEAT NOTICE ⚠️",
+                description="**Dear BY RAN ONLINE Players,**\n\nTo keep our community safe and fair for everyone, please be aware of the following:",
+                color=0xFF4500,  # Orange-red color for warnings
             )
-        except discord.DiscordException as de:
-            logger.error(
-                "Discord API error sending security reminder: %s", de, exc_info=True
+
+            embed.add_field(
+                name="🔒 **Beware of Scammers**",
+                value=(
+                    "• Never share your account password with anyone.\n"
+                    "• Staff, GMs, and Administrators will **NEVER** ask for your password.\n"
+                    "• Do not trust players offering free donations, items, or account services.\n"
+                    "• Always verify official announcements through our official channels."
+                ),
+                inline=False
             )
+
+            embed.add_field(
+                name="🛡️ **Protect Your Account**",
+                value=(
+                    "• Use a strong and unique password.\n"
+                    "• Do not download files, tools, or programs from unknown sources.\n"
+                    "• Avoid sharing your account with other players.\n"
+                    "• Log out properly when using shared computers."
+                ),
+                inline=False
+            )
+
+            embed.add_field(
+                name="🚫 **Anti-Cheat Policy**",
+                value=(
+                    "The use of any unauthorized third-party software, hacks, cheats, bots, macros, exploits, or modified game files is **strictly prohibited**.\n\n"
+                    "Players found violating these rules may face:\n"
+                    "• **Temporary Suspension**\n"
+                    "• **Permanent Ban**\n"
+                    "• **Removal of illegally obtained items and rewards**"
+                ),
+                inline=False
+            )
+
+            embed.add_field(
+                name="📢 **Report Scammers, Hackers & Cheaters**",
+                value=(
+                    "If you encounter any suspicious activity, please report it immediately.\n\n"
+                    "**Include the following:**\n"
+                    "• Character Name\n"
+                    "• Date & Time\n"
+                    "• Screenshots or Video Evidence\n"
+                    "• Detailed Description of the Incident\n\n"
+                    "**Submit reports through:**\n"
+                    "📩 Discord Ticket System\n"
+                    "📩 Official Facebook Page\n"
+                    "📩 Contact a GM/Admin"
+                ),
+                inline=False
+            )
+
+            embed.add_field(
+                name="🤝 **Together We Stand Strong**",
+                value="Together, we can maintain a fair, secure, and enjoyable gaming environment for everyone.\n\n**Thank you for supporting BY RAN ONLINE.**",
+                inline=False
+            )
+
+            embed.set_footer(
+                text="— BY RAN ONLINE Management Team",
+                icon_url="https://upload.wikimedia.org/wikipedia/commons/thumb/b/b8/2021_Facebook_icon.svg/240px-2021_Facebook_icon.svg.png"
+            )
+            embed.timestamp = datetime.now(timezone.utc)
+
+            await channel.send(embed=embed)
+            logger.info("Security reminder sent to channel %s", config.DISCORD_SECURITY_CHANNEL_ID)
+
         except Exception as e:
-            logger.error(
-                "Unexpected error sending security reminder: %s", e, exc_info=True
-            )
+            logger.error("Error sending security reminder: %s", e, exc_info=True)
 
     async def check_facebook_group(self) -> dict:
         """Periodic task: scrape Facebook posts from configured sources and forward new ones to Discord."""
@@ -341,7 +475,22 @@ class ByBotsBot(commands.Bot):
                 # Cache of resolved channels during this run
                 resolved_channels: dict[int, discord.abc.Messageable] = {}
 
-                for source_url in getattr(config, "FACEBOOK_SOURCES", [config.FACEBOOK_GROUP_URL]):
+                facebook_sources = getattr(config, "FACEBOOK_SOURCES", [])
+                if not facebook_sources and config.FACEBOOK_GROUP_URL:
+                    facebook_sources = [config.FACEBOOK_GROUP_URL]
+                
+                if not facebook_sources:
+                    logger.info("No Facebook sources configured - skipping Facebook monitoring")
+                    return {
+                        "success": True,
+                        "total_scraped": 0,
+                        "new_posts": 0,
+                        "seeded_posts": 0,
+                        "filtered_posts": 0,
+                        "skipped_posts": 0,
+                    }
+
+                for source_url in facebook_sources:
                     logger.info("Scraping source: %s", source_url)
                     try:
                         posts = await fetch_group_posts(source_url)

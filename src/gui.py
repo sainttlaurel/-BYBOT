@@ -5,6 +5,12 @@ import tkinter as tk
 from tkinter import messagebox, scrolledtext
 import threading
 import time
+from pathlib import Path
+
+# Add project root to Python path  
+project_root = Path(__file__).parent.parent
+sys.path.insert(0, str(project_root))
+sys.path.insert(0, str(project_root / "src"))
 
 # ── Theme Colors ─────────────────────────────────────────────────────────────
 COLOR_BG = "#12131a"
@@ -28,11 +34,11 @@ class ByBotsGUI(tk.Tk):
         self.configure(bg=COLOR_BG)
         self.resizable(True, True)
 
-        self.project_dir = os.path.dirname(os.path.abspath(__file__))
+        self.project_dir = project_root
         self.lock_file = os.path.join(self.project_dir, ".bybots.lock")
         self.log_file = os.path.join(self.project_dir, "logs", "bybots.log")
         self.db_file = os.path.join(self.project_dir, "database.db")
-        self.env_file = os.path.join(self.project_dir, ".env")
+        self.env_file = os.path.join(self.project_dir, "config", ".env")
 
         self.bot_process = None
         self.log_file_pointer = None
@@ -400,8 +406,8 @@ class ByBotsGUI(tk.Tk):
         try:
             # Launch bot.py as background process
             self.bot_process = subprocess.Popen(
-                [sys.executable, "bot.py"],
-                cwd=self.project_dir,
+                [sys.executable, str(project_root / "src" / "bot.py")],
+                cwd=str(project_root),
                 creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
             )
             self.append_log_line(f"Process spawned successfully (PID: {self.bot_process.pid})\n")
@@ -449,7 +455,7 @@ class ByBotsGUI(tk.Tk):
     def edit_env(self):
         if not os.path.exists(self.env_file):
             # Create .env from template if missing
-            example = os.path.join(self.project_dir, ".env.example")
+            example = os.path.join(self.project_dir, "config", ".env.example")
             if os.path.exists(example):
                 try:
                     import shutil

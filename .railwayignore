@@ -1,0 +1,19 @@
+# Files Railway does not need to upload
+.git
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+*.db
+data/
+logs/
+cookies/
+.bybots.lock
+.bybots.service.pid
+.vscode
+.pytest_cache
+tests/
+docker/
+docs/
+*.bat
